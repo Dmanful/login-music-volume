@@ -14,7 +14,6 @@ public interface LoginMusicVolumeConfig extends Config
 	String OVERLAY_DISPLAY_MODE_KEY = "overlayDisplayMode";
 	String SCROLL_WHEEL_KEY = "scrollWheelControl";
 	String KEEP_ON_WELCOME_KEY = "keepVolumeOnWelcomeScreen";
-	String SHOW_WELCOME_OVERLAY_KEY = "showWelcomeOverlay";
 
 	@Range(min = 0, max = 100)
 	@Units(Units.PERCENT)
@@ -58,17 +57,6 @@ public interface LoginMusicVolumeConfig extends Config
 		position = 4
 	)
 	default boolean keepVolumeOnWelcomeScreen()
-	{
-		return true;
-	}
-
-	@ConfigItem(
-		keyName = SHOW_WELCOME_OVERLAY_KEY,
-		name = "Show welcome screen overlay",
-		description = "Show the volume slider on the 'Click here to play' screen",
-		position = 5
-	)
-	default boolean showWelcomeOverlay()
 	{
 		return true;
 	}

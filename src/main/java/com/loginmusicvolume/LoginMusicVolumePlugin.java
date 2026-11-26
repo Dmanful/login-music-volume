@@ -8,13 +8,13 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.util.List;
 import javax.inject.Inject;
-import javax.swing.SwingUtilities;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.BufferProvider;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.MidiRequest;
 import net.runelite.api.Point;
+import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.CanvasSizeChanged;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
@@ -31,7 +31,6 @@ import net.runelite.client.input.MouseManager;
 import net.runelite.client.input.MouseWheelListener;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
-import net.runelite.client.ui.overlay.OverlayManager;
 
 @Slf4j
 @PluginDescriptor(
@@ -48,6 +47,7 @@ public class LoginMusicVolumePlugin extends Plugin
 	private static final String LEGACY_PENDING_KEY = "internalOverridePending";
 	private static final String LEGACY_RESTORE_KEY = "internalRestoreVolume";
 	private static final String LEGACY_SVCL_KEY = "svclPath";
+	private static final String LEGACY_WELCOME_OVERLAY_KEY = "showWelcomeOverlay";
 
 	@Inject
 	private Client client;
@@ -62,21 +62,17 @@ public class LoginMusicVolumePlugin extends Plugin
 	private ConfigManager configManager;
 
 	@Inject
-	private OverlayManager overlayManager;
-
-	@Inject
 	private MouseManager mouseManager;
-
-	@Inject
-	private WelcomeScreenVolumeOverlay welcomeScreenOverlay;
 
 	private LoginVolumeOverlayWindow loginOverlayWindow;
 
+	// Read on AWT-EventQueue-0 (MouseManager) and written only on ClientThread
+	private volatile boolean loginScreenActive;
+	private volatile boolean muteButtonVisible;
+	private volatile int cachedCanvasWidth = VolumePillRenderer.FIXED_CANVAS_WIDTH;
+
 	private volatile int currentVolumePercent;
 	private volatile boolean loginFlowActive;
-	private volatile boolean loginScreenActive;
-	private volatile boolean welcomeOverlayHovered;
-	private volatile boolean welcomeOverlayDragging;
 	private volatile boolean canvasHoverActive;
 	private volatile boolean overlayWindowHovered;
 	private volatile long lastHoverNanos;
@@ -87,104 +83,38 @@ public class LoginMusicVolumePlugin extends Plugin
 	private int lastPrimaryTrackArchiveId = -1;
 	private int trackStabilizeTicks;
 
+	// Invoked on AWT-EventQueue-0: never call client.* methods here
 	private final MouseAdapter canvasMouseListener = new MouseAdapter()
 	{
 		@Override
 		public MouseEvent mouseMoved(MouseEvent e)
 		{
-			if (loginScreenActive)
+			if (loginScreenActive && muteButtonVisible)
 			{
-				updateLoginHoverState(e.getX(), e.getY());
+				updateLoginHoverState(e.getX(), e.getY(), cachedCanvasWidth);
 			}
-			else if (isWelcomeOverlayVisible() && !welcomeOverlayDragging)
-			{
-				Rectangle bounds = getWelcomeBounds();
-				welcomeOverlayHovered = bounds.contains(e.getX(), e.getY());
-			}
-			return e;
-		}
-
-		@Override
-		public MouseEvent mousePressed(MouseEvent e)
-		{
-			if (!isWelcomeOverlayVisible() || !SwingUtilities.isLeftMouseButton(e))
-			{
-				return e;
-			}
-
-			Rectangle bounds = getWelcomeBounds();
-			if (bounds.contains(e.getX(), e.getY()))
-			{
-				welcomeOverlayDragging = true;
-				welcomeOverlayHovered = true;
-				int next = VolumePillRenderer.percentFromLocalX(e.getX() - bounds.x, bounds.width);
-				onUiVolumeInput(next, true);
-				e.consume();
-			}
-			return e;
-		}
-
-		@Override
-		public MouseEvent mouseDragged(MouseEvent e)
-		{
-			if (!welcomeOverlayDragging)
-			{
-				return e;
-			}
-
-			Rectangle bounds = getWelcomeBounds();
-			int next = VolumePillRenderer.percentFromLocalX(e.getX() - bounds.x, bounds.width);
-			onUiVolumeInput(next, true);
-			e.consume();
-			return e;
-		}
-
-		@Override
-		public MouseEvent mouseReleased(MouseEvent e)
-		{
-			if (!welcomeOverlayDragging || !SwingUtilities.isLeftMouseButton(e))
-			{
-				return e;
-			}
-
-			welcomeOverlayDragging = false;
-			Rectangle bounds = getWelcomeBounds();
-			int next = VolumePillRenderer.percentFromLocalX(e.getX() - bounds.x, bounds.width);
-			onUiVolumeInput(next, false);
-			e.consume();
 			return e;
 		}
 	};
 
+	// Invoked on AWT-EventQueue-0: never call client.* methods here
 	private final MouseWheelListener canvasMouseWheelListener = new MouseWheelListener()
 	{
 		@Override
 		public MouseWheelEvent mouseWheelMoved(MouseWheelEvent e)
 		{
-			if (!config.scrollWheelControl() || e.getWheelRotation() == 0)
+			if (!loginScreenActive || !muteButtonVisible || !config.scrollWheelControl() || e.getWheelRotation() == 0)
 			{
 				return e;
 			}
 
-			if (loginScreenActive)
+			int width = cachedCanvasWidth;
+			Rectangle muteBounds = VolumePillRenderer.getNativeMuteBufferBounds(width);
+			Rectangle pillBounds = VolumePillRenderer.getLoginPillBufferBounds(width);
+			if (muteBounds.contains(e.getX(), e.getY()) || pillBounds.contains(e.getX(), e.getY()))
 			{
-				int canvasWidth = client.getCanvasWidth();
-				Rectangle muteBounds = VolumePillRenderer.getNativeMuteBufferBounds(canvasWidth);
-				Rectangle pillBounds = VolumePillRenderer.getLoginPillBufferBounds(canvasWidth);
-				if (muteBounds.contains(e.getX(), e.getY()) || pillBounds.contains(e.getX(), e.getY()))
-				{
-					adjustVolumeByWheel(e);
-					e.consume();
-				}
-			}
-			else if (isWelcomeOverlayVisible())
-			{
-				Rectangle bounds = getWelcomeBounds();
-				if (bounds.contains(e.getX(), e.getY()))
-				{
-					adjustVolumeByWheel(e);
-					e.consume();
-				}
+				adjustVolumeByWheel(e);
+				e.consume();
 			}
 			return e;
 		}
@@ -204,13 +134,13 @@ public class LoginMusicVolumePlugin extends Plugin
 		currentVolumePercent = clampPercent(config.loginVolumePercent());
 		loginFlowActive = false;
 		loginScreenActive = false;
+		muteButtonVisible = false;
+		cachedCanvasWidth = VolumePillRenderer.FIXED_CANVAS_WIDTH;
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
 		lastMidiTrackCount = -1;
 		lastPrimaryTrackArchiveId = -1;
 		trackStabilizeTicks = 0;
-		welcomeOverlayHovered = false;
-		welcomeOverlayDragging = false;
 		canvasHoverActive = false;
 		overlayWindowHovered = false;
 		lastHoverNanos = 0L;
@@ -220,7 +150,6 @@ public class LoginMusicVolumePlugin extends Plugin
 			this::onOverlayWindowHoverChanged
 		);
 
-		overlayManager.add(welcomeScreenOverlay);
 		mouseManager.registerMouseListener(canvasMouseListener);
 		mouseManager.registerMouseWheelListener(canvasMouseWheelListener);
 
@@ -234,16 +163,14 @@ public class LoginMusicVolumePlugin extends Plugin
 
 		loginFlowActive = false;
 		loginScreenActive = false;
+		muteButtonVisible = false;
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
-		welcomeOverlayHovered = false;
-		welcomeOverlayDragging = false;
 		canvasHoverActive = false;
 		overlayWindowHovered = false;
 
 		mouseManager.unregisterMouseListener(canvasMouseListener);
 		mouseManager.unregisterMouseWheelListener(canvasMouseWheelListener);
-		overlayManager.remove(welcomeScreenOverlay);
 
 		if (loginOverlayWindow != null)
 		{
@@ -265,6 +192,29 @@ public class LoginMusicVolumePlugin extends Plugin
 	public void onGameStateChanged(GameStateChanged event)
 	{
 		handleGameState(event.getGameState());
+	}
+
+	@Subscribe
+	public void onBeforeRender(BeforeRender event)
+	{
+		int width = client.getCanvasWidth();
+		if (width > 0)
+		{
+			cachedCanvasWidth = width;
+		}
+
+		GameState state = client.getGameState();
+		if (isLoginScreenState(state))
+		{
+			handleLoginScreenFrame();
+			return;
+		}
+
+		muteButtonVisible = false;
+		if (loginOverlayWindow != null)
+		{
+			loginOverlayWindow.hide();
+		}
 	}
 
 	@Subscribe
@@ -292,6 +242,11 @@ public class LoginMusicVolumePlugin extends Plugin
 	@Subscribe
 	public void onCanvasSizeChanged(CanvasSizeChanged event)
 	{
+		int width = client.getCanvasWidth();
+		if (width > 0)
+		{
+			cachedCanvasWidth = width;
+		}
 		if (loginScreenActive)
 		{
 			refreshLoginOverlayWindow();
@@ -314,7 +269,7 @@ public class LoginMusicVolumePlugin extends Plugin
 				currentVolumePercent = clampPercent(config.loginVolumePercent());
 				if (loginFlowActive)
 				{
-					boolean keepAlive = isDraggingAnyOverlay() || client.getGameState() == GameState.LOGGED_IN;
+					boolean keepAlive = isDraggingOverlay() || client.getGameState() == GameState.LOGGED_IN;
 					applyLoginVolume(keepAlive);
 				}
 			}
@@ -336,20 +291,7 @@ public class LoginMusicVolumePlugin extends Plugin
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
-		GameState state = client.getGameState();
-
-		if (isLoginScreenState(state))
-		{
-			handleLoginScreenTick();
-			return;
-		}
-
-		if (loginOverlayWindow != null)
-		{
-			loginOverlayWindow.hide();
-		}
-
-		if (!loginFlowActive || state != GameState.LOGGED_IN)
+		if (!loginFlowActive || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
@@ -382,28 +324,24 @@ public class LoginMusicVolumePlugin extends Plugin
 		}
 	}
 
-	int getCurrentVolumePercent()
+	boolean isMuteButtonVisible()
 	{
-		return currentVolumePercent;
+		return muteButtonVisible;
 	}
 
-	boolean isWelcomeOverlayHovered()
+	boolean isLoginFlowActive()
 	{
-		return welcomeOverlayHovered;
+		return loginFlowActive;
 	}
 
-	boolean isWelcomeOverlayDragging()
+	MouseAdapter getCanvasMouseListener()
 	{
-		return welcomeOverlayDragging;
+		return canvasMouseListener;
 	}
 
-	boolean isWelcomeOverlayVisible()
+	MouseWheelListener getCanvasMouseWheelListener()
 	{
-		return loginFlowActive
-			&& config.keepVolumeOnWelcomeScreen()
-			&& config.showWelcomeOverlay()
-			&& client.getGameState() == GameState.LOGGED_IN
-			&& isWelcomeScreenOpen();
+		return canvasMouseWheelListener;
 	}
 
 	void onUiVolumeInput(int percent, boolean dragging)
@@ -445,24 +383,30 @@ public class LoginMusicVolumePlugin extends Plugin
 
 	void handleGameState(GameState state)
 	{
+		int width = client.getCanvasWidth();
+		if (width > 0)
+		{
+			cachedCanvasWidth = width;
+		}
+
 		if (isLoginScreenState(state))
 		{
 			loginFlowActive = true;
 			loginScreenActive = true;
 			welcomeScreenSeen = false;
 			loggedInTicks = 0;
-			welcomeOverlayHovered = false;
-			welcomeOverlayDragging = false;
 			lastMidiTrackCount = -1;
 			lastPrimaryTrackArchiveId = -1;
 			trackStabilizeTicks = TRACK_STABILIZE_TICKS;
+			muteButtonVisible = isMuteButtonVisibleInBuffer();
 
-			applyLoginVolume(isDraggingAnyOverlay());
+			applyLoginVolume(isDraggingOverlay());
 			refreshLoginOverlayWindow();
 		}
 		else if (state == GameState.LOGGING_IN || state == GameState.LOADING)
 		{
 			loginScreenActive = false;
+			muteButtonVisible = false;
 			if (loginOverlayWindow != null)
 			{
 				loginOverlayWindow.hide();
@@ -475,6 +419,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		else if (state == GameState.LOGGED_IN)
 		{
 			loginScreenActive = false;
+			muteButtonVisible = false;
 			if (loginOverlayWindow != null)
 			{
 				loginOverlayWindow.hide();
@@ -502,6 +447,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		else
 		{
 			loginScreenActive = false;
+			muteButtonVisible = false;
 			if (loginOverlayWindow != null)
 			{
 				loginOverlayWindow.hide();
@@ -509,7 +455,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		}
 	}
 
-	private void handleLoginScreenTick()
+	private void handleLoginScreenFrame()
 	{
 		if (!loginFlowActive)
 		{
@@ -531,13 +477,19 @@ public class LoginMusicVolumePlugin extends Plugin
 		if (count > 0 && trackStabilizeTicks > 0)
 		{
 			trackStabilizeTicks--;
-			applyLoginVolume(isDraggingAnyOverlay());
+			applyLoginVolume(isDraggingOverlay());
 		}
 
+		muteButtonVisible = isMuteButtonVisibleInBuffer();
+
 		Point mouse = client.getMouseCanvasPosition();
-		if (mouse != null)
+		if (mouse != null && muteButtonVisible)
 		{
-			updateLoginHoverState(mouse.getX(), mouse.getY());
+			updateLoginHoverState(mouse.getX(), mouse.getY(), cachedCanvasWidth);
+		}
+		else if (!muteButtonVisible)
+		{
+			canvasHoverActive = false;
 		}
 
 		refreshLoginOverlayWindow();
@@ -566,13 +518,12 @@ public class LoginMusicVolumePlugin extends Plugin
 
 		loginFlowActive = false;
 		loginScreenActive = false;
+		muteButtonVisible = false;
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
 		lastMidiTrackCount = -1;
 		lastPrimaryTrackArchiveId = -1;
 		trackStabilizeTicks = 0;
-		welcomeOverlayHovered = false;
-		welcomeOverlayDragging = false;
 
 		int savedVolume = clampPercent(client.getMusicVolume());
 		client.setMusicVolume(savedVolume);
@@ -593,7 +544,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		}
 
 		OverlayDisplayMode mode = config.overlayDisplayMode();
-		if (mode == OverlayDisplayMode.HIDDEN || !loginScreenActive || !isMuteButtonVisibleInBuffer())
+		if (mode == OverlayDisplayMode.HIDDEN || !loginScreenActive || !muteButtonVisible)
 		{
 			loginOverlayWindow.hide();
 			return;
@@ -607,13 +558,15 @@ public class LoginMusicVolumePlugin extends Plugin
 		}
 
 		Canvas canvas = client.getCanvas();
-		int canvasWidth = client.getCanvasWidth();
+		int canvasWidth = cachedCanvasWidth;
 		Rectangle bufferBounds = VolumePillRenderer.getLoginPillBufferBounds(canvasWidth);
 
 		double scaleX = 1.0;
 		double scaleY = 1.0;
+		boolean fastStretch = false;
 		if (client.isStretchedEnabled())
 		{
+			fastStretch = client.isStretchedFast();
 			Dimension real = client.getRealDimensions();
 			Dimension stretched = client.getStretchedDimensions();
 			if (real != null && stretched != null
@@ -634,6 +587,7 @@ public class LoginMusicVolumePlugin extends Plugin
 			currentVolumePercent,
 			trackStopped,
 			config.scrollWheelControl(),
+			fastStretch,
 			bufferBounds,
 			scaleX,
 			scaleY
@@ -642,16 +596,15 @@ public class LoginMusicVolumePlugin extends Plugin
 
 	private boolean isLoginOverlayHoverVisible()
 	{
-		if (canvasHoverActive || overlayWindowHovered || isDraggingAnyOverlay())
+		if (canvasHoverActive || overlayWindowHovered || isDraggingOverlay())
 		{
 			return true;
 		}
 		return lastHoverNanos > 0L && (System.nanoTime() - lastHoverNanos) < HOVER_GRACE_NANOS;
 	}
 
-	private void updateLoginHoverState(int bufferX, int bufferY)
+	private void updateLoginHoverState(int bufferX, int bufferY, int canvasWidth)
 	{
-		int canvasWidth = client.getCanvasWidth();
 		Rectangle muteBounds = VolumePillRenderer.getNativeMuteBufferBounds(canvasWidth);
 		Rectangle pillBounds = VolumePillRenderer.getLoginPillBufferBounds(canvasWidth);
 		boolean over = muteBounds.contains(bufferX, bufferY) || pillBounds.contains(bufferX, bufferY);
@@ -709,17 +662,9 @@ public class LoginMusicVolumePlugin extends Plugin
 		onUiVolumeInput(next, false);
 	}
 
-	private Rectangle getWelcomeBounds()
+	private boolean isDraggingOverlay()
 	{
-		return VolumePillRenderer.getWelcomePillBounds(
-			client.getCanvasWidth(),
-			client.getCanvasHeight()
-		);
-	}
-
-	private boolean isDraggingAnyOverlay()
-	{
-		return welcomeOverlayDragging || (loginOverlayWindow != null && loginOverlayWindow.isDragging());
+		return loginOverlayWindow != null && loginOverlayWindow.isDragging();
 	}
 
 	private void cleanLegacyConfigKeys()
@@ -727,6 +672,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_PENDING_KEY);
 		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_RESTORE_KEY);
 		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_SVCL_KEY);
+		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_WELCOME_OVERLAY_KEY);
 	}
 
 	private static boolean isLoginScreenState(GameState state)

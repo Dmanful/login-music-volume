@@ -21,6 +21,7 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.image.BufferedImage;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -50,6 +51,7 @@ final class LoginVolumeOverlayWindow
 	private int volumePercent = 20;
 	private boolean trackStopped;
 	private boolean scrollEnabled = true;
+	private boolean stretchedFast;
 	private Rectangle bufferBounds;
 	private double scaleX = 1.0;
 	private double scaleY = 1.0;
@@ -63,6 +65,7 @@ final class LoginVolumeOverlayWindow
 	private int lastSubmittedVolume = -1;
 	private boolean lastSubmittedStopped;
 	private boolean lastSubmittedScroll;
+	private boolean lastSubmittedFast;
 	private Rectangle lastSubmittedBufferBounds;
 	private double lastSubmittedScaleX = -1.0;
 	private double lastSubmittedScaleY = -1.0;
@@ -212,6 +215,7 @@ final class LoginVolumeOverlayWindow
 		int volume,
 		boolean stopped,
 		boolean scroll,
+		boolean fastStretch,
 		Rectangle pillBufferBounds,
 		double sx,
 		double sy)
@@ -227,6 +231,7 @@ final class LoginVolumeOverlayWindow
 			&& lastSubmittedVolume == volume
 			&& lastSubmittedStopped == stopped
 			&& lastSubmittedScroll == scroll
+			&& lastSubmittedFast == fastStretch
 			&& Objects.equals(lastSubmittedBufferBounds, pillBufferBounds)
 			&& Double.compare(lastSubmittedScaleX, sx) == 0
 			&& Double.compare(lastSubmittedScaleY, sy) == 0;
@@ -241,6 +246,7 @@ final class LoginVolumeOverlayWindow
 		lastSubmittedVolume = volume;
 		lastSubmittedStopped = stopped;
 		lastSubmittedScroll = scroll;
+		lastSubmittedFast = fastStretch;
 		lastSubmittedBufferBounds = pillBufferBounds == null ? null : new Rectangle(pillBufferBounds);
 		lastSubmittedScaleX = sx;
 		lastSubmittedScaleY = sy;
@@ -256,6 +262,7 @@ final class LoginVolumeOverlayWindow
 			}
 			trackStopped = stopped;
 			scrollEnabled = scroll;
+			stretchedFast = fastStretch;
 			bufferBounds = boundsCopy;
 			scaleX = sx;
 			scaleY = sy;
@@ -385,7 +392,7 @@ final class LoginVolumeOverlayWindow
 		newWindow.setFocusableWindowState(false);
 		newWindow.setFocusable(false);
 		newWindow.setAutoRequestFocus(false);
-		newWindow.setBackground(translucentSupported ? new Color(0, 0, 0, 0) : new Color(43, 38, 32));
+		newWindow.setBackground(translucentSupported ? new Color(0, 0, 0, 0) : new Color(48, 50, 55));
 
 		if (panel == null)
 		{
@@ -465,6 +472,8 @@ final class LoginVolumeOverlayWindow
 
 	private final class SliderPanel extends JPanel
 	{
+		private final BufferedImage nativeBuffer = VolumePillRenderer.createNativeBuffer();
+
 		SliderPanel()
 		{
 			setOpaque(false);
@@ -560,6 +569,7 @@ final class LoginVolumeOverlayWindow
 			super.paintComponent(g);
 			VolumePillRenderer.render(
 				(Graphics2D) g,
+				nativeBuffer,
 				0,
 				0,
 				getWidth(),
@@ -568,7 +578,8 @@ final class LoginVolumeOverlayWindow
 				panelHovered,
 				dragging,
 				trackStopped,
-				translucentSupported
+				translucentSupported,
+				stretchedFast
 			);
 		}
 	}
