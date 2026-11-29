@@ -5,6 +5,7 @@ import java.awt.Color;
 import java.awt.Frame;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.IllegalComponentStateException;
@@ -57,7 +58,8 @@ final class LoginVolumeOverlayWindow
 	private double scaleY = 1.0;
 
 	private boolean panelHovered;
-	private boolean dragging;
+	private volatile boolean dragging;
+	private volatile boolean disposed;
 
 	// Last snapshot submitted from client thread to avoid redundant invokeLater calls
 	private Canvas lastSubmittedCanvas;
@@ -176,11 +178,6 @@ final class LoginVolumeOverlayWindow
 		this.onHoverChanged = onHoverChanged;
 	}
 
-	boolean isPanelHovered()
-	{
-		return panelHovered;
-	}
-
 	boolean isDragging()
 	{
 		return dragging;
@@ -188,7 +185,7 @@ final class LoginVolumeOverlayWindow
 
 	void hide()
 	{
-		if (!lastSubmittedVisible)
+		if (disposed || !lastSubmittedVisible)
 		{
 			return;
 		}
@@ -220,6 +217,10 @@ final class LoginVolumeOverlayWindow
 		double sx,
 		double sy)
 	{
+		if (disposed)
+		{
+			return;
+		}
 		if (!visible)
 		{
 			hide();
@@ -254,6 +255,10 @@ final class LoginVolumeOverlayWindow
 		Rectangle boundsCopy = lastSubmittedBufferBounds == null ? null : new Rectangle(lastSubmittedBufferBounds);
 		runOnEdt(() ->
 		{
+			if (disposed)
+			{
+				return;
+			}
 			activeCanvas = canvas;
 			desiredVisible = true;
 			if (!dragging)
@@ -272,9 +277,10 @@ final class LoginVolumeOverlayWindow
 
 	void dispose()
 	{
+		disposed = true;
 		lastSubmittedVisible = false;
 		lastSubmittedCanvas = null;
-		runOnEdt(() ->
+		SwingUtilities.invokeLater(() ->
 		{
 			desiredVisible = false;
 			dragging = false;
@@ -294,7 +300,7 @@ final class LoginVolumeOverlayWindow
 
 	private void applyVisibilityAndPositionOnEdt()
 	{
-		if (!desiredVisible || activeCanvas == null || !activeCanvas.isShowing() || bufferBounds == null)
+		if (disposed || !desiredVisible || activeCanvas == null || !activeCanvas.isShowing() || bufferBounds == null)
 		{
 			hideWindowOnEdt();
 			return;
@@ -323,7 +329,7 @@ final class LoginVolumeOverlayWindow
 
 	private void repositionOnEdt()
 	{
-		if (!desiredVisible || window == null || activeCanvas == null || !activeCanvas.isShowing() || bufferBounds == null)
+		if (disposed || !desiredVisible || window == null || activeCanvas == null || !activeCanvas.isShowing() || bufferBounds == null)
 		{
 			return;
 		}
@@ -386,13 +392,21 @@ final class LoginVolumeOverlayWindow
 			window = null;
 		}
 
-		translucentSupported = isPerPixelTranslucencySupported();
+		translucentSupported = isPerPixelTranslucencySupported(owner);
 
 		JWindow newWindow = new JWindow(owner);
 		newWindow.setFocusableWindowState(false);
 		newWindow.setFocusable(false);
 		newWindow.setAutoRequestFocus(false);
-		newWindow.setBackground(translucentSupported ? new Color(0, 0, 0, 0) : new Color(48, 50, 55));
+		try
+		{
+			newWindow.setBackground(translucentSupported ? new Color(0, 0, 0, 0) : new Color(48, 50, 55));
+		}
+		catch (UnsupportedOperationException | IllegalArgumentException ex)
+		{
+			translucentSupported = false;
+			newWindow.setBackground(new Color(48, 50, 55));
+		}
 
 		if (panel == null)
 		{
@@ -445,12 +459,16 @@ final class LoginVolumeOverlayWindow
 		return owner instanceof Frame && (((Frame) owner).getExtendedState() & Frame.ICONIFIED) != 0;
 	}
 
-	private static boolean isPerPixelTranslucencySupported()
+	private static boolean isPerPixelTranslucencySupported(Window owner)
 	{
 		try
 		{
-			GraphicsDevice device = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
-			return device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
+			GraphicsConfiguration gc = owner != null ? owner.getGraphicsConfiguration() : null;
+			GraphicsDevice device = gc != null
+				? gc.getDevice()
+				: GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
+			return device != null
+				&& device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
 		}
 		catch (Exception ex)
 		{

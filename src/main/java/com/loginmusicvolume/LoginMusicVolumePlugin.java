@@ -36,18 +36,13 @@ import net.runelite.client.plugins.PluginDescriptor;
 @PluginDescriptor(
 	name = "Login Music Volume",
 	description = "Adjusts login screen music volume with an on-screen slider next to the mute button",
-	tags = {"login", "music", "volume", "audio", "sound", "mute"}
+	tags = {"login", "music", "volume", "audio", "sound", "mute", "title"}
 )
 public class LoginMusicVolumePlugin extends Plugin
 {
 	private static final int FALLBACK_LOGGED_IN_TICKS = 100;
 	private static final int TRACK_STABILIZE_TICKS = 20;
 	private static final long HOVER_GRACE_NANOS = 600_000_000L;
-
-	private static final String LEGACY_PENDING_KEY = "internalOverridePending";
-	private static final String LEGACY_RESTORE_KEY = "internalRestoreVolume";
-	private static final String LEGACY_SVCL_KEY = "svclPath";
-	private static final String LEGACY_WELCOME_OVERLAY_KEY = "showWelcomeOverlay";
 
 	@Inject
 	private Client client;
@@ -129,8 +124,6 @@ public class LoginMusicVolumePlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		cleanLegacyConfigKeys();
-
 		currentVolumePercent = clampPercent(config.loginVolumePercent());
 		loginFlowActive = false;
 		loginScreenActive = false;
@@ -665,14 +658,6 @@ public class LoginMusicVolumePlugin extends Plugin
 	private boolean isDraggingOverlay()
 	{
 		return loginOverlayWindow != null && loginOverlayWindow.isDragging();
-	}
-
-	private void cleanLegacyConfigKeys()
-	{
-		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_PENDING_KEY);
-		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_RESTORE_KEY);
-		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_SVCL_KEY);
-		configManager.unsetConfiguration(LoginMusicVolumeConfig.GROUP, LEGACY_WELCOME_OVERLAY_KEY);
 	}
 
 	private static boolean isLoginScreenState(GameState state)
