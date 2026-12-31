@@ -11,6 +11,7 @@ import net.runelite.api.MidiRequest;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.PostClientTick;
 import net.runelite.api.events.WidgetClosed;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
@@ -33,6 +34,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -278,5 +280,113 @@ public class LoginMusicVolumeLogicTest
 
 		verify(client).setMusicVolume(65);
 		assertFalse(plugin.isLoginFlowActive());
+	}
+
+	@Test
+	public void testPostClientTickClampsLoginVolumeWithoutBeforeRender()
+	{
+		plugin.startUp();
+		when(client.getGameState()).thenReturn(GameState.LOGIN_SCREEN);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.emptyList());
+
+		GameStateChanged loginEvent = new GameStateChanged();
+		loginEvent.setGameState(GameState.LOGIN_SCREEN);
+		plugin.onGameStateChanged(loginEvent);
+
+		// Simulate OSRS still queueing the track in mm.at before SwapSongTask moves it
+		plugin.onClientTick(new ClientTick());
+		plugin.onPostClientTick(new PostClientTick());
+		clearInvocations(client);
+
+		// SwapSongTask moves "scape main" into active requests mid-tick while BeforeRender is stalled
+		MidiRequest scapeMain = mock(MidiRequest.class);
+		when(scapeMain.getArchiveId()).thenReturn(62);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.singletonList(scapeMain));
+
+		// PostClientTick catches it immediately on the same tick without waiting for BeforeRender
+		plugin.onPostClientTick(new PostClientTick());
+		verify(client, times(1)).setMusicVolume(20);
+
+		// Remaining client ticks finish the stabilization window, then stop calling setMusicVolume
+		for (int i = 1; i < LoginMusicVolumePlugin.TRACK_STABILIZE_CLIENT_TICKS; i++)
+		{
+			plugin.onPostClientTick(new PostClientTick());
+		}
+		verify(client, times(LoginMusicVolumePlugin.TRACK_STABILIZE_CLIENT_TICKS)).setMusicVolume(20);
+
+		clearInvocations(client);
+		plugin.onClientTick(new ClientTick());
+		plugin.onPostClientTick(new PostClientTick());
+		verify(client, never()).setMusicVolume(20);
+	}
+
+	@Test
+	public void testReplacedMidiRequestWithSameArchiveIdRetriggersStabilization()
+	{
+		plugin.startUp();
+		MidiRequest firstRequest = mock(MidiRequest.class);
+		when(firstRequest.getArchiveId()).thenReturn(62);
+		when(client.getGameState()).thenReturn(GameState.LOGIN_SCREEN);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.singletonList(firstRequest));
+
+		GameStateChanged loginEvent = new GameStateChanged();
+		loginEvent.setGameState(GameState.LOGIN_SCREEN);
+		plugin.onGameStateChanged(loginEvent);
+
+		for (int i = 0; i < LoginMusicVolumePlugin.TRACK_STABILIZE_CLIENT_TICKS; i++)
+		{
+			plugin.onPostClientTick(new PostClientTick());
+		}
+		clearInvocations(client);
+
+		// Fresh MidiRequest instance for the same archive ID (62)
+		MidiRequest restartedRequest = mock(MidiRequest.class);
+		when(restartedRequest.getArchiveId()).thenReturn(62);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.singletonList(restartedRequest));
+
+		plugin.onPostClientTick(new PostClientTick());
+		verify(client).setMusicVolume(20);
+	}
+
+	@Test
+	public void testPreLoginStartupStateClampsEarlyActiveTrack()
+	{
+		when(client.getActiveMidiRequests()).thenReturn(Collections.emptyList());
+		plugin.startUp();
+		clearInvocations(client);
+
+		MidiRequest earlyTrack = mock(MidiRequest.class);
+		when(earlyTrack.getArchiveId()).thenReturn(62);
+		when(client.getGameState()).thenReturn(GameState.UNKNOWN);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.singletonList(earlyTrack));
+
+		plugin.onPostClientTick(new PostClientTick());
+
+		verify(client).setMusicVolume(20);
+		assertTrue(plugin.isLoginFlowActive());
+	}
+
+	@Test
+	public void testUnlockedFpsBeforeRenderDoesNotExhaustStabilizationBudget()
+	{
+		plugin.startUp();
+		MidiRequest scapeMain = mock(MidiRequest.class);
+		when(scapeMain.getArchiveId()).thenReturn(62);
+		when(client.getGameState()).thenReturn(GameState.LOGIN_SCREEN);
+		when(client.getActiveMidiRequests()).thenReturn(Collections.singletonList(scapeMain));
+
+		GameStateChanged loginEvent = new GameStateChanged();
+		loginEvent.setGameState(GameState.LOGIN_SCREEN);
+		plugin.onGameStateChanged(loginEvent);
+
+		// First frame records the track; 200 high-FPS render frames should not exhaust the tick budget
+		for (int i = 0; i < 200; i++)
+		{
+			plugin.onBeforeRender(new BeforeRender());
+		}
+		clearInvocations(client);
+
+		plugin.onPostClientTick(new PostClientTick());
+		verify(client).setMusicVolume(20);
 	}
 }

@@ -18,6 +18,7 @@ import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.CanvasSizeChanged;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.PostClientTick;
 import net.runelite.api.events.WidgetClosed;
 import net.runelite.api.events.WidgetLoaded;
 import net.runelite.api.gameval.InterfaceID;
@@ -41,7 +42,11 @@ import net.runelite.client.plugins.PluginDescriptor;
 public class LoginMusicVolumePlugin extends Plugin
 {
 	private static final int FALLBACK_LOGGED_IN_TICKS = 100;
-	private static final int TRACK_STABILIZE_TICKS = 20;
+	// OSRS's login track FadeInTask runs for 100 client ticks (2.0s at 20ms/tick).
+	// Stabilizing in client ticks instead of BeforeRender frames covers the full
+	// fade-in regardless of unlocked FPS or startup render stalls.
+	static final int TRACK_STABILIZE_CLIENT_TICKS = 120;
+	private static final int VOLUME_CHANGE_STABILIZE_TICKS = 5;
 	private static final long HOVER_GRACE_NANOS = 600_000_000L;
 
 	@Inject
@@ -75,6 +80,7 @@ public class LoginMusicVolumePlugin extends Plugin
 	private boolean welcomeScreenSeen;
 	private int loggedInTicks;
 	private int lastMidiTrackCount = -1;
+	private MidiRequest lastPrimaryMidiRequest;
 	private int lastPrimaryTrackArchiveId = -1;
 	private int trackStabilizeTicks;
 
@@ -132,6 +138,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
 		lastMidiTrackCount = -1;
+		lastPrimaryMidiRequest = null;
 		lastPrimaryTrackArchiveId = -1;
 		trackStabilizeTicks = 0;
 		canvasHoverActive = false;
@@ -159,6 +166,10 @@ public class LoginMusicVolumePlugin extends Plugin
 		muteButtonVisible = false;
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
+		lastMidiTrackCount = -1;
+		lastPrimaryMidiRequest = null;
+		lastPrimaryTrackArchiveId = -1;
+		trackStabilizeTicks = 0;
 		canvasHoverActive = false;
 		overlayWindowHovered = false;
 
@@ -262,6 +273,7 @@ public class LoginMusicVolumePlugin extends Plugin
 				currentVolumePercent = clampPercent(config.loginVolumePercent());
 				if (loginFlowActive)
 				{
+					trackStabilizeTicks = Math.max(trackStabilizeTicks, VOLUME_CHANGE_STABILIZE_TICKS);
 					boolean keepAlive = isDraggingOverlay() || client.getGameState() == GameState.LOGGED_IN;
 					applyLoginVolume(keepAlive);
 				}
@@ -284,7 +296,25 @@ public class LoginMusicVolumePlugin extends Plugin
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
-		if (!loginFlowActive || client.getGameState() != GameState.LOGGED_IN)
+		GameState state = client.getGameState();
+		if (isLoginScreenState(state))
+		{
+			if (!loginFlowActive)
+			{
+				loginFlowActive = true;
+				loginScreenActive = true;
+			}
+			enforceLoginMusicVolume(false);
+			return;
+		}
+
+		if (isPreLoginStartupState(state))
+		{
+			enforcePreLoginStartupMusicVolume(false);
+			return;
+		}
+
+		if (!loginFlowActive || state != GameState.LOGGED_IN)
 		{
 			return;
 		}
@@ -314,6 +344,27 @@ public class LoginMusicVolumePlugin extends Plugin
 			{
 				completeLoginAndRestoreVolume("No welcome screen after timeout");
 			}
+		}
+	}
+
+	@Subscribe
+	public void onPostClientTick(PostClientTick event)
+	{
+		GameState state = client.getGameState();
+		if (isLoginScreenState(state))
+		{
+			if (!loginFlowActive)
+			{
+				loginFlowActive = true;
+				loginScreenActive = true;
+			}
+			enforceLoginMusicVolume(true);
+			return;
+		}
+
+		if (isPreLoginStartupState(state))
+		{
+			enforcePreLoginStartupMusicVolume(true);
 		}
 	}
 
@@ -355,6 +406,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		{
 			if (loginFlowActive)
 			{
+				trackStabilizeTicks = Math.max(trackStabilizeTicks, VOLUME_CHANGE_STABILIZE_TICKS);
 				boolean keepAlive = dragging || client.getGameState() == GameState.LOGGED_IN;
 				applyLoginVolume(keepAlive);
 			}
@@ -389,8 +441,9 @@ public class LoginMusicVolumePlugin extends Plugin
 			welcomeScreenSeen = false;
 			loggedInTicks = 0;
 			lastMidiTrackCount = -1;
+			lastPrimaryMidiRequest = null;
 			lastPrimaryTrackArchiveId = -1;
-			trackStabilizeTicks = TRACK_STABILIZE_TICKS;
+			trackStabilizeTicks = TRACK_STABILIZE_CLIENT_TICKS;
 			muteButtonVisible = isMuteButtonVisibleInBuffer();
 
 			applyLoginVolume(isDraggingOverlay());
@@ -445,6 +498,10 @@ public class LoginMusicVolumePlugin extends Plugin
 			{
 				loginOverlayWindow.hide();
 			}
+			if (isPreLoginStartupState(state))
+			{
+				enforcePreLoginStartupMusicVolume(false);
+			}
 		}
 	}
 
@@ -456,22 +513,10 @@ public class LoginMusicVolumePlugin extends Plugin
 			loginScreenActive = true;
 		}
 
-		List<MidiRequest> requests = client.getActiveMidiRequests();
-		int count = requests == null ? 0 : requests.size();
-		int primaryArchive = (count > 0 && requests.get(0) != null) ? requests.get(0).getArchiveId() : -1;
-
-		if (count > 0 && (lastMidiTrackCount <= 0 || primaryArchive != lastPrimaryTrackArchiveId))
-		{
-			trackStabilizeTicks = TRACK_STABILIZE_TICKS;
-		}
-		lastMidiTrackCount = count;
-		lastPrimaryTrackArchiveId = primaryArchive;
-
-		if (count > 0 && trackStabilizeTicks > 0)
-		{
-			trackStabilizeTicks--;
-			applyLoginVolume(isDraggingOverlay());
-		}
+		// Primary stabilization runs on ClientTick/PostClientTick so it is not
+		// delayed by GPU/UI startup stalls or shortened by unlocked FPS. Still
+		// react immediately here if a brand-new track appears before the next tick.
+		enforceLoginMusicVolumeOnNewTrackOnly();
 
 		muteButtonVisible = isMuteButtonVisibleInBuffer();
 
@@ -486,6 +531,76 @@ public class LoginMusicVolumePlugin extends Plugin
 		}
 
 		refreshLoginOverlayWindow();
+	}
+
+	private void enforcePreLoginStartupMusicVolume(boolean decrementStabilizeTicks)
+	{
+		List<MidiRequest> requests = client.getActiveMidiRequests();
+		if (requests == null || requests.isEmpty())
+		{
+			lastMidiTrackCount = 0;
+			lastPrimaryMidiRequest = null;
+			lastPrimaryTrackArchiveId = -1;
+			return;
+		}
+
+		loginFlowActive = true;
+		enforceLoginMusicVolume(requests, decrementStabilizeTicks);
+	}
+
+	private void enforceLoginMusicVolume(boolean decrementStabilizeTicks)
+	{
+		enforceLoginMusicVolume(client.getActiveMidiRequests(), decrementStabilizeTicks);
+	}
+
+	private void enforceLoginMusicVolume(List<MidiRequest> requests, boolean decrementStabilizeTicks)
+	{
+		int count = requests == null ? 0 : requests.size();
+		MidiRequest primaryRequest = count > 0 ? requests.get(0) : null;
+		int primaryArchive = primaryRequest != null ? primaryRequest.getArchiveId() : -1;
+
+		if (isNewOrReplacedTrack(count, primaryRequest, primaryArchive))
+		{
+			trackStabilizeTicks = TRACK_STABILIZE_CLIENT_TICKS;
+		}
+		lastMidiTrackCount = count;
+		lastPrimaryMidiRequest = primaryRequest;
+		lastPrimaryTrackArchiveId = primaryArchive;
+
+		if (count > 0 && trackStabilizeTicks > 0)
+		{
+			applyLoginVolume(isDraggingOverlay());
+			if (decrementStabilizeTicks)
+			{
+				trackStabilizeTicks--;
+			}
+		}
+	}
+
+	private void enforceLoginMusicVolumeOnNewTrackOnly()
+	{
+		List<MidiRequest> requests = client.getActiveMidiRequests();
+		int count = requests == null ? 0 : requests.size();
+		MidiRequest primaryRequest = count > 0 ? requests.get(0) : null;
+		int primaryArchive = primaryRequest != null ? primaryRequest.getArchiveId() : -1;
+
+		boolean newTrack = isNewOrReplacedTrack(count, primaryRequest, primaryArchive);
+		lastMidiTrackCount = count;
+		lastPrimaryMidiRequest = primaryRequest;
+		lastPrimaryTrackArchiveId = primaryArchive;
+
+		if (newTrack)
+		{
+			trackStabilizeTicks = TRACK_STABILIZE_CLIENT_TICKS;
+			applyLoginVolume(isDraggingOverlay());
+		}
+	}
+
+	private boolean isNewOrReplacedTrack(int count, MidiRequest primaryRequest, int primaryArchive)
+	{
+		return count > 0 && (lastMidiTrackCount <= 0
+			|| primaryRequest != lastPrimaryMidiRequest
+			|| primaryArchive != lastPrimaryTrackArchiveId);
 	}
 
 	private void applyLoginVolume(boolean keepTrackAlive)
@@ -515,6 +630,7 @@ public class LoginMusicVolumePlugin extends Plugin
 		welcomeScreenSeen = false;
 		loggedInTicks = 0;
 		lastMidiTrackCount = -1;
+		lastPrimaryMidiRequest = null;
 		lastPrimaryTrackArchiveId = -1;
 		trackStabilizeTicks = 0;
 
@@ -663,6 +779,11 @@ public class LoginMusicVolumePlugin extends Plugin
 	private static boolean isLoginScreenState(GameState state)
 	{
 		return state == GameState.LOGIN_SCREEN || state == GameState.LOGIN_SCREEN_AUTHENTICATOR;
+	}
+
+	private static boolean isPreLoginStartupState(GameState state)
+	{
+		return state == GameState.STARTING || state == GameState.UNKNOWN;
 	}
 
 	static int clampPercent(int value)
