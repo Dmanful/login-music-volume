@@ -39,7 +39,20 @@ tasks.register('run', JavaExec) {
 	classpath = sourceSets.test.runtimeClasspath
 	mainClass = pluginMainClass
 
-	jvmArgs "-ea"
+	jvmArgs(
+		"-ea",
+		"-Xmx768m",
+		"-Xss2m",
+		"--add-opens=java.base/java.net=ALL-UNNAMED",
+		"--add-opens=java.base/java.io=ALL-UNNAMED"
+	)
+	if (org.gradle.internal.os.OperatingSystem.current().isMacOsX()) {
+		jvmArgs(
+			"--add-opens=java.desktop/com.apple.eawt=ALL-UNNAMED",
+			"--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED",
+			"--add-exports=java.desktop/com.apple.eawt.event=ALL-UNNAMED"
+		)
+	}
 	args "--developer-mode", "--debug"
 }
 

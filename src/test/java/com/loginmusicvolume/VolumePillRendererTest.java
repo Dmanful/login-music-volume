@@ -58,8 +58,15 @@ public class VolumePillRendererTest
 			g.dispose();
 		}
 
-		// Corner pixel should be transparent when translucentBackground=true
+		// All four outer corners (including deeper diagonal corner pixels for the rounded radius) should be transparent
 		assertEquals(0, out.getRGB(0, 0) >>> 24);
+		assertEquals(0, out.getRGB(1, 1) >>> 24);
+		assertEquals(0, out.getRGB(VolumePillRenderer.PILL_WIDTH - 1, 0) >>> 24);
+		assertEquals(0, out.getRGB(VolumePillRenderer.PILL_WIDTH - 2, 1) >>> 24);
+		assertEquals(0, out.getRGB(0, VolumePillRenderer.PILL_HEIGHT - 1) >>> 24);
+		assertEquals(0, out.getRGB(1, VolumePillRenderer.PILL_HEIGHT - 2) >>> 24);
+		assertEquals(0, out.getRGB(VolumePillRenderer.PILL_WIDTH - 1, VolumePillRenderer.PILL_HEIGHT - 1) >>> 24);
+		assertEquals(0, out.getRGB(VolumePillRenderer.PILL_WIDTH - 2, VolumePillRenderer.PILL_HEIGHT - 2) >>> 24);
 		// Center interior pixel should be opaque slate stone
 		assertEquals(255, out.getRGB(VolumePillRenderer.PILL_WIDTH / 2, VolumePillRenderer.PILL_HEIGHT / 2) >>> 24);
 	}

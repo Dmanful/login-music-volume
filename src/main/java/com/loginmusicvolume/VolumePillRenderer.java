@@ -8,7 +8,6 @@ import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
-import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.util.Random;
 import net.runelite.client.ui.FontManager;
@@ -22,6 +21,7 @@ final class VolumePillRenderer
 	static final int PILL_WIDTH = 136;
 	static final int PILL_HEIGHT = 35;
 	static final int PILL_GAP = 5;
+	static final double CORNER_RADIUS = 7.5;
 
 	static final int FIXED_CANVAS_WIDTH = 765;
 	static final int MUTE_BUTTON_X_OFFSET = 725;
@@ -41,8 +41,8 @@ final class VolumePillRenderer
 	private static final int KNOB_WIDTH = 7;
 	private static final int KNOB_HEIGHT = 15;
 
-	private static final int OUTER_BORDER_RGB = 0xFF0F1012;
-	private static final int BEVEL_LIGHT_RGB = 0xFF767981;
+	private static final int OUTER_BORDER_RGB = 0xFF000000;
+	private static final int BEVEL_LIGHT_RGB = 0xFF7B7F88;
 	private static final int BEVEL_DARK_RGB = 0xFF1F2125;
 
 	private static final Color TRACK_BG = new Color(24, 26, 29);
@@ -303,25 +303,8 @@ final class VolumePillRenderer
 	{
 		BufferedImage img = new BufferedImage(PILL_WIDTH, PILL_HEIGHT, BufferedImage.TYPE_INT_ARGB);
 
-		// Build rounded interior mask so the stone texture respects native button corners
-		BufferedImage mask = new BufferedImage(PILL_WIDTH, PILL_HEIGHT, BufferedImage.TYPE_INT_ARGB);
-		Graphics2D mg = mask.createGraphics();
-		try
-		{
-			mg.setColor(Color.WHITE);
-			if (translucentCorners)
-			{
-				mg.fill(new RoundRectangle2D.Float(0, 0, PILL_WIDTH, PILL_HEIGHT, 9, 9));
-			}
-			else
-			{
-				mg.fillRect(0, 0, PILL_WIDTH, PILL_HEIGHT);
-			}
-		}
-		finally
-		{
-			mg.dispose();
-		}
+		// Symmetric quarter-circle mask so all four corners match OSRS's rounded login buttons
+		boolean[][] insideMask = buildPlaqueMask(translucentCorners);
 
 		Random rng = new Random(0x4F535253L);
 		int[] grain = new int[PILL_WIDTH * PILL_HEIGHT];
@@ -339,7 +322,7 @@ final class VolumePillRenderer
 
 			for (int px = 0; px < PILL_WIDTH; px++)
 			{
-				if ((mask.getRGB(px, py) >>> 24) == 0)
+				if (!insideMask[py][px])
 				{
 					img.setRGB(px, py, 0x00000000);
 					continue;
@@ -409,6 +392,56 @@ final class VolumePillRenderer
 		}
 
 		return img;
+	}
+
+	private static boolean[][] buildPlaqueMask(boolean translucentCorners)
+	{
+		boolean[][] mask = new boolean[PILL_HEIGHT][PILL_WIDTH];
+		if (!translucentCorners)
+		{
+			for (int py = 0; py < PILL_HEIGHT; py++)
+			{
+				for (int px = 0; px < PILL_WIDTH; px++)
+				{
+					mask[py][px] = true;
+				}
+			}
+			return mask;
+		}
+
+		double cxLeft = CORNER_RADIUS - 0.5;
+		double cxRight = PILL_WIDTH - 1 - cxLeft;
+		double cyTop = CORNER_RADIUS - 0.5;
+		double cyBottom = PILL_HEIGHT - 1 - cyTop;
+		double radiusSq = CORNER_RADIUS * CORNER_RADIUS;
+
+		for (int py = 0; py < PILL_HEIGHT; py++)
+		{
+			double dy = 0.0;
+			if (py < cyTop)
+			{
+				dy = cyTop - py;
+			}
+			else if (py > cyBottom)
+			{
+				dy = py - cyBottom;
+			}
+
+			for (int px = 0; px < PILL_WIDTH; px++)
+			{
+				double dx = 0.0;
+				if (px < cxLeft)
+				{
+					dx = cxLeft - px;
+				}
+				else if (px > cxRight)
+				{
+					dx = px - cxRight;
+				}
+				mask[py][px] = (dx * dx + dy * dy) <= radiusSq;
+			}
+		}
+		return mask;
 	}
 
 	private static boolean isInside(BufferedImage img, int x, int y)
