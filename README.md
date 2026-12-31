@@ -2,6 +2,8 @@
 
 Controls the Old School RuneScape login screen music volume directly inside RuneLite using the client's built-in audio API, without modifying system volume or relying on external tools.
 
+![Login Music Volume slider](docs/screenshot.png)
+
 ## Features
 
 - **On-Screen Login Volume Slider**: Displays a native-styled stone volume slider immediately to the left of the login screen mute button. Click or drag to adjust volume (`0%` - `100%`) in real time.
